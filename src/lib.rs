@@ -7,6 +7,8 @@
 //! - **DMS**, dozenal magnitude scale — a pure logarithm: the count of doublings, in dozenal. A byte is Ter (three doublings of a bit), a megabyte Zila Stelor. Time's unit is one oscillation of the hydrogen line, so a second is a landmark on the ladder, not a unit.
 //! - **DLS**, dozenal linear scale — the value itself in dozenal, signed with an arrow and followed by its SI unit: half a second is `↑Zil·Lun Zil Zil s` at three significant digits, two seconds `↑Zilor·Zil Zil s`.
 //!
+//! Every other scale (a voltage, a temperature, a carrier's frequency) is a `units::Unit`: a product of whole powers of the line, light, h, k and the electron's charge, read by `units::quantity`.
+//!
 //! Time of day and dates read the same in DMS and DLS: a share of the day after a radix point (`·Tera Lunor` is 9:20), and `year month day weekday ·share` (months zero-indexed, weekdays as words because seven is coprime to twelve).
 //!
 //! Two styles for the digits, by surface: **glyphs** where the font is ours (the Oxanium `+glyphs` face draws the twelve dozenal digits at G#10..G#1B), **words** everywhere else — terminals, logs, anything read aloud — `Zil` through `Stelor`. The radix point is `·` and the sign arrows `↑` `↓` in both.
@@ -17,6 +19,8 @@
 
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicU8, Ordering};
+
+pub mod units;
 
 /// The four bases. The discriminant is what a settings store keeps (`display.base`): the radix for the first three, so Photon's stored 10/12/16 read unchanged, and G#8C (twelve with the linear bit) for DLS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -256,7 +260,7 @@ fn digits_needed(n: u64) -> usize {
     digits12(n as u128, &mut buf)
 }
 
-/// A DURATION in nanoseconds. Arabic in ms below a second, else seconds; hex seconds with three hex fraction digits (a quarter-millisecond step), bare; DMS the doublings of hydrogen-line oscillations, bare (a second is about Zilor Stelor Lun... of them); DLS seconds, `↑Zil·Lun Zil Zil s`.
+/// A DURATION in nanoseconds. Arabic in ms below a second, else seconds; hex seconds with three hex fraction digits (a quarter-millisecond step), bare; DMS the doublings of hydrogen-line oscillations, bare (a second is Zilor Lun·Tera of them); DLS seconds, `↑Zil·Lun Zil Zil s`.
 pub fn duration_ns(w: &mut impl Write, f: Fmt, ns: u64, frac: usize) -> Result<Out, fmt::Error> {
     match f.base {
         Base::Arabic => {

@@ -10,7 +10,7 @@
 //! A reading below one floors and then counts up (owner, 2026-12-16: "A it is"): 50 Ω is 9.01 halvings of the resistance unit and reads `↓Stela·Stelor`, ten halvings and eleven twelfths of a doubling back.
 //! The arrow belongs to the whole part, and a fraction digit always adds.
 
-use super::{Base, DOWN, Fmt, Out, UP, digits12, dls_value, dozenal};
+use super::{Base, DOWN, Fmt, Out, UP, digits12, dozenal};
 use core::fmt::{self, Write};
 
 /// The fraction bits of a doubling count held in fixed point.
@@ -66,7 +66,7 @@ pub struct Unit {
     pub atom: i8,
     /// What one is, in the constants' letters (`f` the line).
     pub one: &'static str,
-    /// The coherent SI unit a value is given in, and DLS writes.
+    /// The coherent SI unit a value is given in.
     pub si: &'static str,
     /// The symbol arabic's prefixes attach to, and how many thousands of it the SI unit is (the kilogram: 1, on `g`).
     pub stem: &'static str,
@@ -226,7 +226,7 @@ fn arabic(w: &mut impl Write, u: &Unit, num: u64, den: u64, sig: usize) -> fmt::
 }
 
 /// A QUANTITY of `num / den` of the unit's SI unit (a cell's microvolts over a million), at the unit's own fraction digits in DMS.
-/// Arabic the value with its SI prefix and unit; hex the value in the SI unit, linear, three hex fraction digits, bare; DMS the doublings of the unit, signed; DLS the value in dozenal with its SI unit.
+/// Arabic the value with its SI prefix and unit; hex the value in the SI unit, linear, three hex fraction digits, bare; DMS the doublings of the unit, signed.
 /// The value is a size: which way a current runs is the caller's word to say.
 pub fn quantity(w: &mut impl Write, f: Fmt, u: &Unit, num: u64, den: u64) -> Result<Out, fmt::Error> {
     quantity_at(w, f, u, num, den, u.frac as usize)
@@ -247,10 +247,6 @@ pub fn quantity_at(w: &mut impl Write, f: Fmt, u: &Unit, num: u64, den: u64, fra
             let mut digits = [0u8; 64];
             let Some((whole, k)) = doublings(u, num, den, frac, &mut digits) else { return Ok(Out::Nothing) };
             dms(w, f, whole, &digits[..k])?;
-        }
-        Base::Dls => {
-            dls_value(w, f.style, false, num as u128, den as u128, f.sig)?;
-            write!(w, " {}", u.si)?;
         }
     }
     Ok(Out::Written)
@@ -351,7 +347,6 @@ mod tests {
         assert_eq!(at(Base::Arabic, &SPEED, 14, 10), "1.4 m/s");
         assert_eq!(at(Base::Arabic, &RESISTANCE, 50, 1), "50 \u{2126}");
         assert_eq!(at(Base::Hex, &VOLTAGE, 7, 2), "3.800");
-        assert_eq!(at(Base::Dls, &VOLTAGE, 7, 2), "↑Ter·Lun Zil V");
         let mut o = String::new();
         temperature_mk(&mut o, Fmt::new(Base::Arabic, Style::Words), 303_150).unwrap();
         assert_eq!(o, "30.0 \u{B0}C");

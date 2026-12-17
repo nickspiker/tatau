@@ -1,19 +1,20 @@
 //! tatau — every number a person reads, in the base they chose.
 //!
-//! Numbers live in binary; the base is chosen only where text is drawn, and the person chooses it. Four bases:
+//! Numbers live in binary; the base is chosen only where text is drawn, and the person chooses it. Three bases:
 //!
 //! - **Arabic** — decimal, with unit words: the ledger world's notation.
 //! - **Hex** — linear counts in hexadecimal, for coders: ages are seconds, sizes are bits, a clock is seconds since midnight, a date is the raw stamp.
 //! - **DMS**, dozenal magnitude scale — a pure logarithm: the count of doublings, in dozenal. A byte is Ter (three doublings of a bit), a megabyte Zila Stelor. Time's unit is one oscillation of the hydrogen line, so a second is a landmark on the ladder, not a unit.
-//! - **DLS**, dozenal linear scale — the value itself in dozenal, signed with an arrow and followed by its SI unit: half a second is `↑Zil·Lun Zil Zil s` at three significant digits, two seconds `↑Zilor·Zil Zil s`.
 //!
 //! Every other scale (a voltage, a temperature, a carrier's frequency) is a `units::Unit`: a product of whole powers of the line, light, h, k and the electron's charge, read by `units::quantity`.
 //!
-//! Time of day and dates read the same in DMS and DLS: a share of the day after a radix point (`·Tera Lunor` is 9:20), and `year month day weekday ·share` (months zero-indexed, weekdays as words because seven is coprime to twelve).
+//! A fourth, DLS (dozenal linear: the value itself in dozenal with its SI unit), was removed 2026-12-16 (owner: "that should go so we then have DMS, Arabic and hex"); its code, G#8C, is no base now and reads as none.
+//!
+//! Time of day and dates in DMS are not doublings: a share of the day after a radix point (`·Tera Lunor` is 9:20), and `year month day weekday ·share` (months zero-indexed, weekdays as words because seven is coprime to twelve).
 //!
 //! Two styles for the digits, by surface: **glyphs** where the font is ours (the Oxanium `+glyphs` face draws the twelve dozenal digits at G#10..G#1B), **words** everywhere else — terminals, logs, anything read aloud — `Zil` through `Stelor`. The radix point is `·` and the sign arrows `↑` `↓` in both.
 //!
-//! Integer arithmetic throughout (no floats, no rounding drift: a third is exactly `·Tera`), output through `core::fmt::Write`, no allocation, no dependencies — so a kernel can use it as freely as an app. The conventions come from Photon (Nick, 2026-09 and 10), where the first three bases were worked out; DLS is the fourth (2026-10-22).
+//! Integer arithmetic throughout (no floats, no rounding drift: a third is exactly `·Tera`), output through `core::fmt::Write`, no allocation, no dependencies — so a kernel can use it as freely as an app. The conventions come from Photon (Nick, 2026-09 and 10), where the three bases were worked out.
 
 #![no_std]
 
@@ -22,14 +23,13 @@ use core::sync::atomic::{AtomicU8, Ordering};
 
 pub mod units;
 
-/// The four bases. The discriminant is what a settings store keeps (`display.base`): the radix for the first three, so Photon's stored 10/12/16 read unchanged, and G#8C (twelve with the linear bit) for DLS.
+/// The three bases. The discriminant is what a settings store keeps (`display.base`): the radix, so Photon's stored 10/12/16 read unchanged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Base {
     Arabic = 10,
     Dms = 12,
     Hex = 16,
-    Dls = 0x8C,
 }
 
 impl Base {
@@ -38,7 +38,6 @@ impl Base {
             10 => Some(Base::Arabic),
             12 => Some(Base::Dms),
             16 => Some(Base::Hex),
-            0x8C => Some(Base::Dls),
             _ => None,
         }
     }
@@ -47,7 +46,7 @@ impl Base {
     }
     /// Whether digits are dozenal.
     pub fn dozenal(self) -> bool {
-        matches!(self, Base::Dms | Base::Dls)
+        matches!(self, Base::Dms)
     }
 }
 
@@ -66,7 +65,7 @@ pub const NAMES: [&str; 12] = ["Zil", "Zila", "Zilor", "Ter", "Tera", "Teror", "
 pub const GLYPH_ZERO: u32 = 0x10;
 /// The radix point.
 pub const POINT: char = '\u{00B7}';
-/// The sign of a signed or linear dozenal value, always shown; zero takes the up arrow so a column aligns.
+/// The sign of a signed doubling count, always shown; the unit itself takes the up arrow so a column aligns.
 pub const UP: char = '\u{2191}';
 pub const DOWN: char = '\u{2193}';
 
@@ -83,12 +82,12 @@ pub fn set_base(b: Base) {
     BASE.store(b.code(), Ordering::Relaxed);
 }
 
-/// What a formatter needs to know: the base, the digit style, and for DLS how many significant digits.
+/// What a formatter needs to know: the base, the digit style, and for arabic how many significant digits a quantity shows.
 #[derive(Clone, Copy, Debug)]
 pub struct Fmt {
     pub base: Base,
     pub style: Style,
-    /// DLS significant digits (leading zeros after the point do not count).
+    /// Arabic significant digits of a `units::quantity` (leading zeros after the point do not count).
     pub sig: usize,
 }
 
@@ -144,35 +143,6 @@ pub fn dozenal_whole(w: &mut impl Write, style: Style, n: u64) -> fmt::Result {
     let mut buf = [0u8; 64];
     let k = digits12(n as u128, &mut buf);
     dozenal(w, style, &buf[..k], None)
-}
-
-/// The linear value `num / den` in dozenal at `sig` significant digits (truncated, as a clock or an odometer reads), signed with an arrow: the DLS number. The whole part is always written (Zil when it is nothing); fraction digits follow until `sig` significant digits are out, leading zeros after the point not counting.
-pub fn dls_value(w: &mut impl Write, style: Style, negative: bool, num: u128, den: u128, sig: usize) -> fmt::Result {
-    w.write_char(if negative { DOWN } else { UP })?;
-    let den = den.max(1);
-    let whole = num / den;
-    let mut rem = num % den;
-    let mut buf = [0u8; 64];
-    let k = digits12(whole, &mut buf);
-    let mut counted = if whole == 0 { 0 } else { k };
-    let mut n = k;
-    let mut point = None;
-    let mut guard = 0;
-    while counted < sig.max(1) && n < 64 && guard < 40 {
-        if point.is_none() {
-            point = Some(k);
-        }
-        rem *= 12;
-        let d = (rem / den) as u8;
-        rem %= den;
-        buf[n] = d;
-        n += 1;
-        if counted > 0 || d != 0 {
-            counted += 1;
-        }
-        guard += 1;
-    }
-    dozenal(w, style, &buf[..n], point)
 }
 
 /// floor(log2(x)) and `frac` dozenal digits of the fraction of a doubling, for x = num/den >= 1, in integer arithmetic: the mantissa is held in Q62 and raised to the twelfth power once per digit (the twelfth power of a number in [1, 2) lies in [1, 4096), and its bit length less one is the next digit). Each digit is a twelfth of a doubling, then a gross-th; two digits resolve about half a percent.
@@ -239,7 +209,7 @@ pub enum Out {
     Nothing,
 }
 
-/// A COUNT — peers, messages, files, lines. Arabic decimal; hex linear; DMS the doubling count with `frac` digits (one keeps two and three apart: Zila and Zila·Luna); DLS the count itself.
+/// A COUNT — peers, messages, files, lines. Arabic decimal; hex linear; DMS the doubling count with `frac` digits (one keeps two and three apart: Zila and Zila·Luna).
 pub fn count(w: &mut impl Write, f: Fmt, n: u64, frac: usize) -> Result<Out, fmt::Error> {
     match f.base {
         Base::Arabic => write!(w, "{n}")?,
@@ -249,18 +219,11 @@ pub fn count(w: &mut impl Write, f: Fmt, n: u64, frac: usize) -> Result<Out, fmt
             let Some((whole, k)) = log2_dozenal(n as u128, 1, frac, &mut d) else { return Ok(Out::Nothing) };
             dms_digits(w, f.style, whole, &d[..k])?;
         }
-        Base::Dls => dls_value(w, f.style, false, n as u128, 1, f.sig.max(digits_needed(n)))?,
     }
     Ok(Out::Written)
 }
 
-/// How many dozenal digits a whole count needs (a count in DLS shows all of them, no point).
-fn digits_needed(n: u64) -> usize {
-    let mut buf = [0u8; 64];
-    digits12(n as u128, &mut buf)
-}
-
-/// A DURATION in nanoseconds. Arabic in ms below a second, else seconds; hex seconds with three hex fraction digits (a quarter-millisecond step), bare; DMS the doublings of hydrogen-line oscillations, bare (a second is Zilor Lun·Tera of them); DLS seconds, `↑Zil·Lun Zil Zil s`.
+/// A DURATION in nanoseconds. Arabic in ms below a second, else seconds; hex seconds with three hex fraction digits (a quarter-millisecond step), bare; DMS the doublings of hydrogen-line oscillations, bare (a second is Zilor Lun·Tera of them).
 pub fn duration_ns(w: &mut impl Write, f: Fmt, ns: u64, frac: usize) -> Result<Out, fmt::Error> {
     match f.base {
         Base::Arabic => {
@@ -282,15 +245,11 @@ pub fn duration_ns(w: &mut impl Write, f: Fmt, ns: u64, frac: usize) -> Result<O
             let Some((whole, k)) = log2_dozenal(osc, 1, frac, &mut d) else { return Ok(Out::Nothing) };
             dms_digits(w, f.style, whole, &d[..k])?;
         }
-        Base::Dls => {
-            dls_value(w, f.style, false, ns as u128, 1_000_000_000, f.sig)?;
-            w.write_str(" s")?;
-        }
     }
     Ok(Out::Written)
 }
 
-/// A SIZE, counted in BITS everywhere a base is not arabic ("I say bits"). Arabic bytes with binary prefixes; hex the bit count; DMS doublings of a bit (a byte is Ter, a kilobyte Zila Zila); DLS the bit count with its unit, `b`.
+/// A SIZE, counted in BITS everywhere a base is not arabic ("I say bits"). Arabic bytes with binary prefixes; hex the bit count; DMS doublings of a bit (a byte is Ter, a kilobyte Zila Zila).
 pub fn size_bits(w: &mut impl Write, f: Fmt, bits: u64, frac: usize) -> Result<Out, fmt::Error> {
     match f.base {
         Base::Arabic => {
@@ -310,10 +269,6 @@ pub fn size_bits(w: &mut impl Write, f: Fmt, bits: u64, frac: usize) -> Result<O
             let Some((whole, k)) = log2_dozenal(bits as u128, 1, frac, &mut d) else { return Ok(Out::Nothing) };
             dms_digits(w, f.style, whole, &d[..k])?;
         }
-        Base::Dls => {
-            dls_value(w, f.style, false, bits as u128, 1, f.sig.max(digits_needed(bits)))?;
-            w.write_str(" b")?;
-        }
     }
     Ok(Out::Written)
 }
@@ -330,7 +285,7 @@ pub fn share(w: &mut impl Write, f: Fmt, part: u64, whole: u64, width: usize) ->
             }
             write!(w, ".{:03X}", part as u128 * 4096 / whole as u128)
         }
-        Base::Dms | Base::Dls => {
+        Base::Dms => {
             if part == whole {
                 return dozenal(w, f.style, &[1], None);
             }
@@ -357,7 +312,7 @@ pub fn share(w: &mut impl Write, f: Fmt, part: u64, whole: u64, width: usize) ->
     }
 }
 
-/// TIME OF DAY from the time since local midnight. Arabic `HH:MM:SS`; hex seconds since midnight, linear; DMS and DLS a FIXED-width share of the day (`·Tera Lunor` is 9:20 at two digits; a clock's trailing Zil is a position, so it is kept).
+/// TIME OF DAY from the time since local midnight. Arabic `HH:MM:SS`; hex seconds since midnight, linear; DMS a FIXED-width share of the day (`·Tera Lunor` is 9:20 at two digits; a clock's trailing Zil is a position, so it is kept).
 pub fn time_of_day(w: &mut impl Write, f: Fmt, ns_since_midnight: u64, width: usize) -> fmt::Result {
     const DAY: u128 = 86_400_000_000_000;
     let t = ns_since_midnight as u128 % DAY;
@@ -367,7 +322,7 @@ pub fn time_of_day(w: &mut impl Write, f: Fmt, ns_since_midnight: u64, width: us
             write!(w, "{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
         }
         Base::Hex => write!(w, "{:X}", t / 1_000_000_000),
-        Base::Dms | Base::Dls => {
+        Base::Dms => {
             let width = width.clamp(1, 20);
             let mut v = t * 12u128.pow(width as u32) / DAY;
             let mut buf = [0u8; 64];
@@ -399,7 +354,7 @@ pub fn civil_from_days(days: i64) -> (i64, u32, u32, u32) {
     (y, m - 1, d, weekday)
 }
 
-/// A DATE AND TIME from local seconds since 1970-01-01 (the caller applies its zone) and the nanoseconds within the second. Arabic `Mon 2026-10-22 09:20:00`; hex the raw Eagle stamp (oscillations since the Eagle epoch), no calendar and no zone; DMS and DLS `year month day weekday ·share` with four share digits (four-second steps).
+/// A DATE AND TIME from local seconds since 1970-01-01 (the caller applies its zone) and the nanoseconds within the second. Arabic `Mon 2026-10-22 09:20:00`; hex the raw Eagle stamp (oscillations since the Eagle epoch), no calendar and no zone; DMS `year month day weekday ·share` with four share digits (four-second steps).
 pub fn date_time(w: &mut impl Write, f: Fmt, local_unix_secs: i64, ns: u32, eagle_osc: i64) -> fmt::Result {
     let days = local_unix_secs.div_euclid(86_400);
     let sod = local_unix_secs.rem_euclid(86_400) as u64;
@@ -407,7 +362,7 @@ pub fn date_time(w: &mut impl Write, f: Fmt, local_unix_secs: i64, ns: u32, eagl
     match f.base {
         Base::Hex => write!(w, "{:X}", eagle_osc.max(0)),
         Base::Arabic => write!(w, "{} {:04}-{:02}-{:02} {:02}:{:02}:{:02}", &WEEKDAYS[wd as usize][..3], y, m0 + 1, d, sod / 3600, sod / 60 % 60, sod % 60),
-        Base::Dms | Base::Dls => {
+        Base::Dms => {
             dozenal_whole(w, f.style, y.max(0) as u64)?;
             w.write_char(' ')?;
             dozenal_whole(w, f.style, m0 as u64)?;
@@ -434,18 +389,6 @@ mod tests {
         o
     }
 
-    /// The owner's own DLS examples (2026-10-22), at the significant-digit counts that produce them, and at the default three.
-    #[test]
-    fn dls_durations() {
-        let mut f = words(Base::Dls);
-        f.sig = 1;
-        assert_eq!(s(|o| duration_ns(o, f, 500_000_000, 0).map(|_| ())), "↑Zil·Lun s");
-        assert_eq!(s(|o| duration_ns(o, f, 2_000_000_000, 0).map(|_| ())), "↑Zilor s");
-        f.sig = 3;
-        assert_eq!(s(|o| duration_ns(o, f, 500_000_000, 0).map(|_| ())), "↑Zil·Lun Zil Zil s");
-        assert_eq!(s(|o| duration_ns(o, f, 2_000_000_000, 0).map(|_| ())), "↑Zilor·Zil Zil s");
-    }
-
     /// A third is exactly ·Tera (four twelfths) — the dozenal argument, kept exact by integer arithmetic.
     #[test]
     fn shares_are_exact() {
@@ -453,7 +396,7 @@ mod tests {
         assert_eq!(s(|o| share(o, words(Base::Dms), 1, 2, 1)), "·Lun");
         assert_eq!(s(|o| share(o, words(Base::Dms), 3, 3, 1)), "Zila");
         assert_eq!(s(|o| share(o, words(Base::Dms), 0, 1_000_000, 2)), "Zil");
-        assert_eq!(s(|o| share(o, words(Base::Dls), 0, 3, 1)), "Zil");
+        assert_eq!(s(|o| share(o, words(Base::Dms), 0, 3, 1)), "Zil");
     }
 
     /// Photon's anchors: three files is Zila·Luna (log2 3 = 1.585, seven twelfths of a doubling); a byte is Ter doublings of a bit; a kilobyte Zila Zila.
@@ -470,7 +413,7 @@ mod tests {
     #[test]
     fn day_share() {
         let t920 = (9 * 3600 + 20 * 60) * 1_000_000_000u64;
-        assert_eq!(s(|o| time_of_day(o, words(Base::Dls), t920, 2)), "·Tera Lunor");
+        assert_eq!(s(|o| time_of_day(o, words(Base::Dms), t920, 2)), "·Tera Lunor");
         assert_eq!(s(|o| time_of_day(o, words(Base::Dms), 43_200_000_000_000, 1)), "·Lun");
         assert_eq!(s(|o| time_of_day(o, words(Base::Arabic), t920, 2)), "09:20:00");
         assert_eq!(s(|o| time_of_day(o, words(Base::Hex), t920, 2)), "8340");
@@ -495,6 +438,5 @@ mod tests {
         assert_eq!(s(|o| duration_ns(o, words(Base::Arabic), 562_000_000, 0).map(|_| ())), "562 ms");
         assert_eq!(s(|o| duration_ns(o, words(Base::Hex), 500_000_000, 0).map(|_| ())), "0.800");
         assert_eq!(s(|o| size_bits(o, words(Base::Arabic), 8 * 4096, 0).map(|_| ())), "4 KiB");
-        assert_eq!(s(|o| size_bits(o, words(Base::Dls), 8, 0).map(|_| ())), "↑Lunor·Zil Zil b");
     }
 }
